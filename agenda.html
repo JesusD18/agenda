@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agenda de Jesús</title>
+  <link rel="stylesheet" href="estilo.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Agenda de Jesús — <span id="titleDate" class="title-date"></span></h1>
+        <div class="meta small">Vista diaria · 22 sep 2025 → 10 nov 2025</div>
+      </div>
+
+      <div class="controls">
+        <button id="prev">◀</button>
+        <input type="date" id="fecha" />
+        <button id="next">▶</button>
+        <button id="hoy" class="btn-ghost">Hoy</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="panel">
+        <h2>Actividades del día</h2>
+        <div id="list" class="list"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Agregar / Editar actividad</h2>
+        <form id="form">
+          <input type="hidden" id="evId" />
+          <label>Título</label>
+          <input type="text" id="titulo" required placeholder="Ej: Desayuno" />
+
+          <div style="display:flex;gap:8px">
+            <div style="flex:1">
+              <label>Hora inicio</label>
+              <input type="time" id="horaInicio" required />
+            </div>
+            <div style="width:140px">
+              <label>Hora fin</label>
+              <input type="time" id="horaFin" required />
+            </div>
+          </div>
+
+          <label>Categoría</label>
+          <select id="categoria">
+            <option value="personal">Personal</option>
+            <option value="trabajo">Trabajo</option>
+            <option value="educación">Educación</option>
+            <option value="salud">Salud</option>
+            <option value="otro">Otro</option>
+          </select>
+
+          <label>Notas (opcional)</label>
+          <textarea id="notas" placeholder="Detalles..."></textarea>
+
+          <div class="actions">
+            <button type="submit" class="btn-primary">Guardar</button>
+            <button type="button" id="limpiar" class="btn-ghost">Limpiar</button>
+            <button type="button" id="eliminar" class="btn-ghost" style="display:none">Eliminar</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'agenda_jesus_v2';
+    const START_DATE = '2025-09-22';
+    const END_DATE = '2025-11-10';
+
+    const fechaInput = document.getElementById('fecha');
+    const prevBtn = document.getElementById('prev');
+    const nextBtn = document.getElementById('next');
+    const hoyBtn = document.getElementById('hoy');
+    const listEl = document.getElementById('list');
+    const titleDateEl = document.getElementById('titleDate');
+
+    const form = document.getElementById('form');
+    const evIdIn = document.getElementById('evId');
+    const tituloIn = document.getElementById('titulo');
+    const horaInicioIn = document.getElementById('horaInicio');
+    const horaFinIn = document.getElementById('horaFin');
+    const categoriaIn = document.getElementById('categoria');
+    const notasIn = document.getElementById('notas');
+    const limpiarBtn = document.getElementById('limpiar');
+    const eliminarBtn = document.getElementById('eliminar');
+
+    // Actividades base lunes-viernes
+    const BASE_ACTIVITIES = [
+      { start: '00:00', end: '07:59', title: 'Descanso', category: 'salud' },
+      { start: '08:00', end: '09:00', title: 'Desayuno', category: 'personal' },
+      { start: '10:00', end: '14:00', title: 'Trabajo de mecánico', category: 'trabajo' },
+      { start: '14:00', end: '15:00', title: 'Comida y alistarse para la escuela', category: 'personal' },
+      { start: '16:00', end: '21:00', title: 'Escuela', category: 'educación' },
+      { start: '22:00', end: '23:00', title: 'Tareas escolares', category: 'educación' }
+    ];
+
+    // Sábado
+    const SATURDAY_ACTIVITIES = [
+      { start: '00:00', end: '06:59', title: 'Descanso', category: 'salud' },
+      { start: '07:00', end: '14:00', title: 'Voy a escuela', category: 'educación' },
+      { start: '15:00', end: '20:00', title: 'Salgo con mi novia ❤️', category: 'personal' },
+      { start: '21:00', end: '23:59', title: 'Salgo de fiesta 🎉', category: 'personal' }
+    ];
+
+    // Domingo
+    const SUNDAY_ACTIVITIES = [
+      { start: '00:00', end: '07:59', title: 'Descanso', category: 'salud' },
+      { start: '08:00', end: '15:00', title: 'Trabajo de cobrador', category: 'trabajo' },
+      { start: '16:00', end: '18:00', title: 'Salgo en moto 🏍️', category: 'personal' },
+      { start: '19:00', end: '22:00', title: 'Salgo con mi familia 👨‍👩‍👦', category: 'personal' }
+    ];
+
+    // Utilidades
+    const iso = d => d.toISOString().slice(0,10);
+    const formatReadable = dateISO => {
+      const d = new Date(dateISO + 'T00:00:00');
+      return d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
+    };
+    const uid = () => 'id_' + Math.random().toString(36).slice(2,9);
+
+    const rangeDates = (startISO, endISO) => {
+      const out = [];
+      let cur = new Date(startISO + 'T00:00:00');
+      const end = new Date(endISO + 'T00:00:00');
+      while (cur <= end) {
+        out.push(new Date(cur));
+        cur.setDate(cur.getDate() + 1);
+      }
+      return out;
+    };
+
+    // Cargar o crear actividades
+    let eventsByDate = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+
+    function buildInitialIfEmpty() {
+      if (Object.keys(eventsByDate).length) return;
+      const dates = rangeDates(START_DATE, END_DATE);
+      dates.forEach(d => {
+        const key = iso(d);
+        const day = d.getDay(); // 0=domingo,6=sábado
+        eventsByDate[key] = [];
+        if (day === 0) SUNDAY_ACTIVITIES.forEach(a => eventsByDate[key].push({ id: uid(), ...a }));
+        else if (day === 6) SATURDAY_ACTIVITIES.forEach(a => eventsByDate[key].push({ id: uid(), ...a }));
+        else BASE_ACTIVITIES.forEach(a => {
+          if (a.title === 'Trabajo de mecánico' && Math.random() < 0.07)
+            eventsByDate[key].push({ id: uid(), start: '10:00', end: '14:00', title: 'Tiempo libre', category: 'personal' });
+          else eventsByDate[key].push({ id: uid(), ...a });
+        });
+      });
+      save();
+    }
+
+    const save = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(eventsByDate));
+
+    buildInitialIfEmpty();
+
+    // Mostrar fecha actual
+    const todayISO = iso(new Date());
+    fechaInput.value = todayISO;
+    updateTitle(todayISO);
+    renderDay(todayISO);
+
+    fechaInput.addEventListener('change', e => { updateTitle(e.target.value); renderDay(e.target.value); });
+    prevBtn.addEventListener('click', () => moveDay(-1));
+    nextBtn.addEventListener('click', () => moveDay(1));
+    hoyBtn.addEventListener('click', () => {
+      fechaInput.value = todayISO; updateTitle(todayISO); renderDay(todayISO);
+    });
+
+    function updateTitle(dateISO) { titleDateEl.textContent = formatReadable(dateISO); }
+
+    function moveDay(delta) {
+      const d = new Date(fechaInput.value + 'T00:00:00');
+      d.setDate(d.getDate() + delta);
+      const newISO = iso(d);
+      fechaInput.value = newISO;
+      updateTitle(newISO);
+      renderDay(newISO);
+    }
+
+    // Formulario
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      const key = fechaInput.value;
+      const ev = {
+        id: evIdIn.value || uid(),
+        start: horaInicioIn.value,
+        end: horaFinIn.value,
+        title: tituloIn.value.trim(),
+        category: categoriaIn.value,
+        notes: notasIn.value.trim()
+      };
+      eventsByDate[key] = eventsByDate[key] || [];
+      const idx = eventsByDate[key].findIndex(x => x.id === ev.id);
+      if (idx >= 0) eventsByDate[key][idx] = ev; else eventsByDate[key].push(ev);
+      save(); resetForm(); renderDay(key);
+    });
+
+    limpiarBtn.onclick = resetForm;
+    eliminarBtn.onclick = () => {
+      const key = fechaInput.value, id = evIdIn.value;
+      if (!id) return resetForm();
+      if (!confirm('¿Eliminar este evento?')) return;
+      eventsByDate[key] = (eventsByDate[key] || []).filter(x => x.id !== id);
+      save(); resetForm(); renderDay(key);
+    };
+
+    function loadToForm(ev) {
+      evIdIn.value = ev.id;
+      tituloIn.value = ev.title;
+      horaInicioIn.value = ev.start;
+      horaFinIn.value = ev.end;
+      categoriaIn.value = ev.category;
+      notasIn.value = ev.notes || '';
+      eliminarBtn.style.display = 'inline-block';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function resetForm() {
+      evIdIn.value = ''; form.reset(); eliminarBtn.style.display = 'none';
+    }
+
+    // Render día
+    function renderDay(dateISO) {
+      listEl.innerHTML = '';
+      const events = (eventsByDate[dateISO] || []).sort((a,b) => a.start.localeCompare(b.start));
+      if (!events.length) return listEl.innerHTML = '<div class="empty">No hay actividades.</div>';
+      events.forEach(ev => {
+        const div = document.createElement('div');
+        div.className = 'item';
+        div.innerHTML = `
+          <div>
+            <div class="title">${ev.title}</div>
+            <div class="meta">${ev.start} - ${ev.end}</div>
+            ${ev.notes ? `<div class="meta">${ev.notes}</div>` : ''}
+          </div>
+          <div class="right">
+            <div class="chip">${ev.category}</div>
+            <div class="small-actions">
+              <button class="btn-ghost edit">Editar</button>
+              <button class="btn-ghost delete">Eliminar</button>
+            </div>
+          </div>`;
+        div.querySelector('.edit').onclick = () => loadToForm(ev);
+        div.querySelector('.delete').onclick = () => {
+          if (!confirm('¿Eliminar este evento?')) return;
+          eventsByDate[dateISO] = eventsByDate[dateISO].filter(x => x.id !== ev.id);
+          save(); renderDay(dateISO);
+        };
+        listEl.appendChild(div);
+      });
+    }
+
+    // Auto actualizar día
+    setInterval(() => {
+      const sys = iso(new Date());
+      if (fechaInput.value !== sys && sys >= START_DATE && sys <= END_DATE) {
+        fechaInput.value = sys;
+        updateTitle(sys);
+        renderDay(sys);
+      }
+    }, 60000);
+  </script>
+</body>
+</html>
